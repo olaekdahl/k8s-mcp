@@ -161,42 +161,40 @@ from agents.model_settings import ModelSettings
 from agents.mcp import MCPServerStdio
 
 async def main():
-    if not os.getenv("OPENAI_API_KEY"):
-        raise SystemExit("Set OPENAI_API_KEY in your environment.")
+    if "OPENAI_API_KEY" not in os.environ:
+        raise SystemExit("Set OPENAI_API_KEY")
 
-    # Start your MCP server as a subprocess via this venv's Python
     server = MCPServerStdio(
-        name="k8s-ai-mcp",
         params={
-            "command": sys.executable,           # use current venv's python
-            "args": ["-m", "mcp_k8s.server"],    # runs src/mcp_k8s/server.py
-            "cwd": os.getcwd(),                  # project root
+            "command": sys.executable,
+            "args": ["-m", "k8s_mcp.server"],
+            "cwd": os.getcwd(),
+            "env": dict(os.environ),
         },
-        # optional: increase timeouts if your model calls are slow
-        connect_timeout=30_000,   # ms
-        call_timeout=120_000,     # ms
+        cache_tools_list=True,
+        name="k8s-ai-mcp",
+        client_session_timeout_seconds=60.0,  # optional read timeout
     )
 
-    # 1) connect before using; 2) disconnect at the end
+    # Connect once; no explicit disconnect needed
     await server.connect()
-    try:
-        agent = Agent(
-            name="K8s Assistant",
-            instructions=("Use tools to generate and validate Kubernetes manifests. "
-                          "Generate YAML, then run validate_manifest and policy_check before finalizing."),
-            mcp_servers=[server],
-            model="gpt-5-mini",
-            model_settings=ModelSettings(tool_choice="auto"),
-        )
 
-        result = await Runner.run(
-            agent,
-            "Create a Deployment + ClusterIP Service for app 'web', image nginx:1.25.3, port 80, namespace default."
-        )
-        print("\n=== FINAL OUTPUT ===\n")
-        print(result.final_output)
-    finally:
-        await server.disconnect()
+    agent = Agent(
+        name="K8s Assistant",
+        instructions=("Use tools to generate and validate Kubernetes manifests. "
+                      "Validate and pass policy checks before finalizing."),
+        mcp_servers=[server],
+        model="gpt-5-mini",
+        model_settings=ModelSettings(tool_choice="auto"),
+    )
+
+    result = await Runner.run(
+        agent,
+        "Create a Deployment + ClusterIP Service for app 'web', image nginx:1.25.3, port 80, namespace default."
+    )
+    print("\n=== FINAL OUTPUT ===\n")
+    print(result.final_output)
+    await asyncio.sleep(0.2)
 
 if __name__ == "__main__":
     asyncio.run(main())
@@ -207,6 +205,8 @@ Run:
 ```bash
 uv run python3 agent_demo.py
 ```
+
+> There's a teardown stacktrace at the end of the run that can be ignored.
 
 > Ensure `OPENAI_API_KEY` is set. The Agents SDK is a separate dependency; add it if you use this path.
 

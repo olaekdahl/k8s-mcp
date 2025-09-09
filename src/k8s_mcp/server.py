@@ -7,7 +7,12 @@ from mcp.server.session import ServerSession
 from pydantic import BaseModel, Field
 from openai import OpenAI
 
-from k8s_checks import load_multi_yaml, basics, policy, Finding
+try:
+    # when run as a package/module: python -m k8s_mcp.server
+    from .k8s_checks import load_multi_yaml, basics, policy, Finding
+except ImportError:
+    # fallback if someone runs the file directly by path
+    from k8s_mcp.k8s_checks import load_multi_yaml, basics, policy, Finding
 
 # --- MCP server ---
 mcp = FastMCP("k8s-ai-mcp")
