@@ -5,6 +5,8 @@ An **MCP (Model Context Protocol)** server for Kubernetes that provides:
 - `gen_manifest_with_gpt`: Generate Kubernetes manifests using an OpenAI model (default **gpt-4.1**).
 - `validate_manifest`: Static sanity checks on YAML (required fields, image tags, resources, basic securityContext).
 - `policy_check`: Opinionated policy gate (no `:latest`, requests/limits required, `runAsNonRoot`, no hostPath).
+- `apply_manifest`: Apply YAML to the current cluster using `kubectl apply -f -`.
+- `list_kube_targets`: List kube contexts and namespaces to help target clusters/namespaces.
 
 This server runs over **stdio** using the official MCP Python SDK and is ready for classroom labs and CI experiments.
 
@@ -263,6 +265,49 @@ uv run python3 agent_demo.py
 **Output**
 ```json
 { "ok": false, "findings": [ ... ] }
+```
+
+### `apply_manifest`
+**Input**
+
+```json
+{
+    "manifest_yaml": "multi-doc YAML string",
+    "namespace": "default",
+    "kubeconfig": "/path/to/kubeconfig",
+    "context": "my-context",
+    "server": "https://api.example:6443",
+    "dry_run": false
+}
+```
+
+**Output**
+
+```json
+{ "applied": true, "returncode": 0, "stdout": "...", "stderr": "" }
+```
+
+### `list_kube_targets`
+**Input**
+
+```json
+{
+    "kubeconfig": "/path/to/kubeconfig",
+    "context": "my-context",
+    "server": "https://api.example:6443"
+}
+```
+
+**Output**
+
+```json
+{
+    "kubectl_found": true,
+    "current_context": "kind-kind",
+    "contexts": ["kind-kind", "gke-prod"],
+    "namespaces": ["default", "kube-system", "dev"],
+    "stderr": ""
+}
 ```
 
 ---

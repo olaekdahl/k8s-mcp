@@ -1,5 +1,8 @@
 import os
-from typing import List, Dict, Any
+import shutil
+import subprocess
+import json
+from typing import List, Dict, Any, Optional
 from dataclasses import asdict
 
 from mcp.server.fastmcp import FastMCP, Context
@@ -53,7 +56,7 @@ class GenIn(BaseModel):
     notes: str = Field(default="", description="Any extra requirements (resources, probes, env, etc.)")
 
 class GenOut(BaseModel):
-    yaml: str
+    manifest_yaml: str
 
 # ---------- Tool: generate manifest with OpenAI model (default gpt-4.1) ----------
 @mcp.tool()
@@ -103,7 +106,7 @@ def gen_manifest_with_gpt(params: GenIn) -> GenOut:
                 yaml_text = b
                 break
 
-    return GenOut(yaml=yaml_text.strip())
+    return GenOut(manifest_yaml=yaml_text.strip())
 
 # ---------- Tool: validate (static checks) ----------
 @mcp.tool()
@@ -150,6 +153,185 @@ def policy_check(params: PolicyIn) -> ValidateOut:
         findings.extend(policy(d, i, params.strict))
     ok = all(x.level != "error" for x in findings)
     return ValidateOut(ok=ok, findings=[asdict(x) for x in findings])
+
+# ---------- Tool: apply manifest (executes kubectl) ----------
+class ApplyIn(BaseModel):
+    manifest_yaml: str = Field(..., description="Kubernetes YAML to apply (one or more docs)")
+    namespace: Optional[str] = Field(default=None, description="Target namespace (optional)")
+    kubeconfig: Optional[str] = Field(default=None, description="Path to kubeconfig (overrides env)")
+    context: Optional[str] = Field(default=None, description="Kubeconfig context name (optional)")
+    server: Optional[str] = Field(default=None, description="API server URL (optional)")
+    dry_run: bool = Field(default=False, description="If true, uses --dry-run=client")
+
+class ApplyOut(BaseModel):
+    applied: bool
+    returncode: int
+    stdout: str
+    stderr: str
+
+@mcp.tool()
+def apply_manifest(params: ApplyIn) -> ApplyOut:
+    """
+    Apply Kubernetes resources to the current cluster using `kubectl apply -f -`.
+
+    - Reads YAML from stdin (`-f -`) so multi-doc is supported.
+    - Optional flags: namespace, context, kubeconfig, server, and dry-run.
+
+    Parameters
+    - params: ApplyIn with `manifest_yaml` and optional targeting flags
+
+    Returns
+    - ApplyOut: success flag, return code, and captured stdout/stderr
+    """
+    if shutil.which("kubectl") is None:
+        return ApplyOut(
+            applied=False,
+            returncode=127,
+            stdout="",
+            stderr="kubectl not found on PATH"
+        )
+
+    cmd = ["kubectl", "apply", "-f", "-"]
+    if params.namespace:
+        cmd += ["-n", params.namespace]
+    if params.context:
+        cmd += ["--context", params.context]
+    if params.kubeconfig:
+        cmd += ["--kubeconfig", params.kubeconfig]
+    if params.server:
+        cmd += ["--server", params.server]
+    if params.dry_run:
+        cmd += ["--dry-run=client"]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=params.manifest_yaml,
+            text=True,
+            capture_output=True,
+            check=False,
+            env=os.environ.copy(),
+        )
+        return ApplyOut(
+            applied=(proc.returncode == 0),
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+        )
+    except Exception as e:
+        return ApplyOut(
+            applied=False,
+            returncode=1,
+            stdout="",
+            stderr=f"kubectl apply failed: {e}"
+        )
+
+class KubeTargetsIn(BaseModel):
+    kubeconfig: Optional[str] = Field(default=None, description="Path to kubeconfig (optional)")
+    context: Optional[str] = Field(default=None, description="Kubeconfig context name (optional)")
+    server: Optional[str] = Field(default=None, description="API server URL (optional)")
+
+class KubeTargetsOut(BaseModel):
+    kubectl_found: bool
+    current_context: Optional[str]
+    contexts: List[str]
+    namespaces: List[str]
+    stderr: str
+
+@mcp.tool()
+def list_kube_targets(params: KubeTargetsIn) -> KubeTargetsOut:
+    """
+    List available Kubernetes contexts and namespaces using kubectl.
+
+    - Returns the current context, all context names, and namespace names.
+    - Optional flags: kubeconfig, context, server.
+
+    Parameters
+    - params: KubeTargetsIn with optional targeting flags
+
+    Returns
+    - KubeTargetsOut: presence of kubectl, current context, lists, and stderr
+    """
+    if shutil.which("kubectl") is None:
+        return KubeTargetsOut(
+            kubectl_found=False,
+            current_context=None,
+            contexts=[],
+            namespaces=[],
+            stderr="kubectl not found on PATH",
+        )
+
+    base_flags: List[str] = []
+    if params.context:
+        base_flags += ["--context", params.context]
+    if params.kubeconfig:
+        base_flags += ["--kubeconfig", params.kubeconfig]
+    if params.server:
+        base_flags += ["--server", params.server]
+
+    stderr_parts: List[str] = []
+
+    # current context
+    current_ctx = None
+    try:
+        p = subprocess.run(
+            ["kubectl", "config", "current-context", *base_flags],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if p.returncode == 0:
+            current_ctx = p.stdout.strip() or None
+        else:
+            stderr_parts.append(p.stderr.strip())
+    except Exception as e:
+        stderr_parts.append(f"current-context error: {e}")
+
+    # contexts
+    contexts: List[str] = []
+    try:
+        p = subprocess.run(
+            ["kubectl", "config", "get-contexts", "-o", "name", *base_flags],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if p.returncode == 0:
+            contexts = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+        else:
+            stderr_parts.append(p.stderr.strip())
+    except Exception as e:
+        stderr_parts.append(f"get-contexts error: {e}")
+
+    # namespaces
+    namespaces: List[str] = []
+    try:
+        p = subprocess.run(
+            ["kubectl", "get", "namespaces", "-o", "json", *base_flags],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if p.returncode == 0:
+            data = json.loads(p.stdout) if p.stdout else {}
+            items = data.get("items", []) if isinstance(data, dict) else []
+            for it in items:
+                md = it.get("metadata", {})
+                name = md.get("name")
+                if name:
+                    namespaces.append(name)
+        else:
+            stderr_parts.append(p.stderr.strip())
+    except Exception as e:
+        stderr_parts.append(f"get namespaces error: {e}")
+
+    return KubeTargetsOut(
+        kubectl_found=True,
+        current_context=current_ctx,
+        contexts=contexts,
+        namespaces=namespaces,
+        stderr="\n".join([s for s in stderr_parts if s]),
+    )
 
 # ---------- Entrypoint ----------
 def main():
