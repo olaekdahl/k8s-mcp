@@ -28,7 +28,7 @@ async def main():
         instructions=("Use tools to generate and validate Kubernetes manifests. "
                       "Validate and pass policy checks before finalizing."),
         mcp_servers=[server],
-        model="gpt-5-mini",
+        model=os.getenv("OPENAI_MODEL", "gpt-4.1"),
         model_settings=ModelSettings(tool_choice="auto"),
     )
 

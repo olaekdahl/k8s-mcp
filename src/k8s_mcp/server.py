@@ -21,6 +21,16 @@ def _client() -> OpenAI:
     # Requires OPENAI_API_KEY in env (or use Azure OpenAI base_url if you prefer)
     return OpenAI()
 
+def _model() -> str:
+    """
+    Resolve the OpenAI model to use for text generation.
+
+    Order of precedence:
+    - `OPENAI_MODEL` environment variable if set
+    - Fallback default: `gpt-4.1`
+    """
+    return os.getenv("OPENAI_MODEL", "gpt-4.1")
+
 class ValidateIn(BaseModel):
     manifest_yaml: str = Field(..., description="Kubernetes YAML (one or more docs)")
 
@@ -45,12 +55,20 @@ class GenIn(BaseModel):
 class GenOut(BaseModel):
     yaml: str
 
-# ---------- Tool: generate manifest with GPT-5-mini ----------
+# ---------- Tool: generate manifest with OpenAI model (default gpt-4.1) ----------
 @mcp.tool()
 def gen_manifest_with_gpt(params: GenIn) -> GenOut:
     """
-    Use GPT-5-mini to synthesize a Kubernetes manifest (Deployment + optional Service).
-    Returns validated YAML text (schema-light), ready for review.
+    Generate a Kubernetes manifest using the selected OpenAI model.
+
+    - Defaults to `gpt-4.1` unless `OPENAI_MODEL` environment variable is set.
+    - Produces Deployment (and optional Service) YAML only, in a fenced block.
+
+    Parameters
+    - params: GenIn containing app name, kind, image, port, and options
+
+    Returns
+    - GenOut: YAML string for the generated resources
     """
     sys = (
         "You are a Kubernetes YAML generator. "
@@ -67,7 +85,7 @@ def gen_manifest_with_gpt(params: GenIn) -> GenOut:
     )
 
     rsp = _client().responses.create(
-        model="gpt-5-mini",
+        model=_model(),
         input=f"{sys}\n\n{user}"
     )
 
@@ -90,6 +108,15 @@ def gen_manifest_with_gpt(params: GenIn) -> GenOut:
 # ---------- Tool: validate (static checks) ----------
 @mcp.tool()
 def validate_manifest(params: ValidateIn) -> ValidateOut:
+    """
+    Run lightweight static checks on one or more Kubernetes YAML documents.
+
+    Parameters
+    - params: ValidateIn with `manifest_yaml` string (may include multi-doc YAML)
+
+    Returns
+    - ValidateOut: ok flag and list of findings (level, path, message)
+    """
     try:
         docs = load_multi_yaml(params.manifest_yaml)
     except Exception as e:
@@ -104,6 +131,15 @@ def validate_manifest(params: ValidateIn) -> ValidateOut:
 # ---------- Tool: policy gate (opinionated) ----------
 @mcp.tool()
 def policy_check(params: PolicyIn) -> ValidateOut:
+    """
+    Apply opinionated policy checks to Kubernetes YAML.
+
+    Parameters
+    - params: PolicyIn with `manifest_yaml` and `strict` flag (default True)
+
+    Returns
+    - ValidateOut: ok flag and list of findings from the policy gate
+    """
     try:
         docs = load_multi_yaml(params.manifest_yaml)
     except Exception as e:

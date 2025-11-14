@@ -2,7 +2,7 @@
 
 An **MCP (Model Context Protocol)** server for Kubernetes that provides:
 
-- `gen_manifest_with_gpt`: Generate Kubernetes manifests using **GPT-5-mini**.
+- `gen_manifest_with_gpt`: Generate Kubernetes manifests using an OpenAI model (default **gpt-4.1**).
 - `validate_manifest`: Static sanity checks on YAML (required fields, image tags, resources, basic securityContext).
 - `policy_check`: Opinionated policy gate (no `:latest`, requests/limits required, `runAsNonRoot`, no hostPath).
 
@@ -14,7 +14,7 @@ This server runs over **stdio** using the official MCP Python SDK and is ready f
 
 - Real MCP stdio server implemented with `mcp.server.fastmcp.FastMCP`.
 - Typed tools with Pydantic I/O.
-- Uses OpenAI **GPT-5-mini** to synthesize manifests with pinned tags, resources, and basic security hardening.
+- Uses an OpenAI model (default **gpt-4.1**) to synthesize manifests with pinned tags, resources, and basic security hardening.
 - Works great with MCP Inspector and MCP-aware agents.
 - Optional: can be adapted to streamable HTTP if you want a CI-friendly endpoint.
 
@@ -69,7 +69,7 @@ where = ["src"]
 
 - Python 3.10+
 - [`uv`](https://github.com/astral-sh/uv) (recommended) or `pip`
-- OpenAI API key with access to **gpt-5-mini**
+- OpenAI API key
 - Optional: `kubectl` on PATH (for your own dry-runs outside the server)
 
 ---
@@ -139,6 +139,18 @@ In the Inspector:
 
 ---
 
+## Model selection
+
+By default, the server uses `gpt-4.1`. To select a different model, set the `OPENAI_MODEL` environment variable in the shell that launches the server or your agent:
+
+```bash
+export OPENAI_MODEL="gpt-4o-mini"
+```
+
+The `gen_manifest_with_gpt` tool will pick up this value automatically.
+
+---
+
 ## Run as a stdio MCP server (for agents/clients)
 
 ```bash
@@ -184,7 +196,7 @@ async def main():
         instructions=("Use tools to generate and validate Kubernetes manifests. "
                       "Validate and pass policy checks before finalizing."),
         mcp_servers=[server],
-        model="gpt-5-mini",
+        model=os.getenv("OPENAI_MODEL", "gpt-4.1"),
         model_settings=ModelSettings(tool_choice="auto"),
     )
 
